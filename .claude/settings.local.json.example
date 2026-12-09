@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(bun install:*)",
+      "Bash(bun --version)",
+      "Bash(curl -s http://127.0.0.1:18790/health)",
+      "Read(~/.claude/channels/visionclaude/**)"
+    ]
+  },
+  "enabledMcpjsonServers": ["visionclaude"]
+}

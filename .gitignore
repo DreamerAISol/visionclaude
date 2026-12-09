@@ -61,3 +61,7 @@ npm-debug.log*
 # Temporary
 tmp/
 *.tmp
+
+# Claude Code local settings (machine specific, can hold secrets)
+.claude/settings.local.json
+**/.claude/settings.local.json
