@@ -116,7 +116,7 @@ iOS App → AVSpeechSynthesizer (TTS) → Speaker
 
 ### 3. What Stays the Same
 
-- **Camera pipeline** — DAT SDK video stream + iPhone camera mode unchanged
+- **Camera pipeline**: DAT SDK 1.1.0 video stream (DeviceSession → Camera → Stream, in `RayBanManager`) + iPhone camera mode unchanged
 - **WebRTC streaming** — Live POV sharing to browser stays as-is
 - **Views** — Mostly same UI, just wired to ClaudeSessionViewModel
 - **Settings UI** — Updated labels (Claude Gateway instead of OpenClaw)
