@@ -24,14 +24,15 @@ import {
 import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync, existsSync } from 'fs'
 import { homedir, networkInterfaces } from 'os'
 import { join, extname, basename } from 'path'
+import { timingSafeEqual } from 'crypto'
 import type { ServerWebSocket } from 'bun'
 
 // ── Config ──────────────────────────────────────────────────────────────────
-const PORT = Number(process.env.VISIONCLAUDE_PORT ?? 18790)
 const STATE_DIR = join(homedir(), '.claude', 'channels', 'visionclaude')
 const INBOX_DIR = join(STATE_DIR, 'inbox')    // images from phone
 const OUTBOX_DIR = join(STATE_DIR, 'outbox')  // files from Claude
 const ENV_FILE = join(STATE_DIR, '.env')
+const TOKEN_FILE = join(STATE_DIR, '.channel-token')
 
 // Load .env for ElevenLabs key
 try {
@@ -41,6 +42,14 @@ try {
   }
 } catch {}
 
+const PORT = Number(process.env.VISIONCLAUDE_PORT ?? 18790)
+// Bind address. Default is loopback only. Set VISIONCLAUDE_BIND (env or the
+// .env file in the state dir) to 0.0.0.0 or a specific LAN/Tailscale IP to let
+// a phone connect. That is plain http/ws, protected only by the token.
+const BIND = (process.env.VISIONCLAUDE_BIND ?? '').trim() || '127.0.0.1'
+const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+const BIND_IS_LOOPBACK = LOOPBACK_ADDRS.has(BIND) || BIND === 'localhost'
+
 let ELEVENLABS_KEY = process.env.ELEVENLABS_API_KEY ?? ''
 const ELEVENLABS_VOICE = process.env.ELEVENLABS_VOICE_ID ?? 'XB0fDUnXU5powFXDhCwa' // Charlotte
 const ELEVENLABS_MODEL = 'eleven_flash_v2_5'
@@ -48,7 +57,7 @@ const ELEVENLABS_MODEL = 'eleven_flash_v2_5'
 // ── Auth ──────────────────────────────────────────────────────────────────
 // Generate a random token on first run, save it, reuse on restarts
 function loadOrCreateToken(): string {
-  const tokenFile = join(STATE_DIR, '.channel-token')
+  const tokenFile = TOKEN_FILE
   try {
     const existing = readFileSync(tokenFile, 'utf8').trim()
     if (existing.length >= 16) return existing
@@ -63,14 +72,39 @@ function loadOrCreateToken(): string {
 }
 const CHANNEL_TOKEN = process.env.VISIONCLAUDE_TOKEN ?? loadOrCreateToken()
 
+function safeEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a)
+  const bb = Buffer.from(b)
+  if (ab.length !== bb.length) return false
+  return timingSafeEqual(ab, bb)
+}
+
 function checkAuth(req: Request): boolean {
-  // Check Authorization header: "Bearer <token>"
+  // Authorization header: "Bearer <token>"
   const authHeader = req.headers.get('authorization')
-  if (authHeader === `Bearer ${CHANNEL_TOKEN}`) return true
-  // Check query param: ?token=<token>
-  const url = new URL(req.url)
-  if (url.searchParams.get('token') === CHANNEL_TOKEN) return true
+  if (authHeader && authHeader.startsWith('Bearer ') && safeEqual(authHeader.slice(7), CHANNEL_TOKEN)) return true
+  // Query param: ?token=<token>
+  const q = new URL(req.url).searchParams.get('token')
+  if (q !== null && safeEqual(q, CHANNEL_TOKEN)) return true
   return false
+}
+
+// True only if the real socket peer is loopback. The Host header is never trusted.
+function isLoopbackPeer(req: Request, server: { requestIP(r: Request): { address: string } | null }): boolean {
+  const ip = server.requestIP(req)
+  return !!ip && LOOPBACK_ADDRS.has(ip.address)
+}
+
+// Host header must name this machine's loopback. Only used as an extra check
+// next to isLoopbackPeer, never on its own.
+function isLoopbackHostHeader(req: Request): boolean {
+  const host = (req.headers.get('host') ?? '').toLowerCase()
+  const name = host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.split(':')[0]
+  return name === 'localhost' || name === '127.0.0.1' || name === '[::1]'
+}
+
+function maskToken(t: string): string {
+  return `${t.slice(0, 4)}...`
 }
 
 function unauthorized(): Response {
@@ -135,7 +169,7 @@ async function generateTTS(text: string): Promise<string | undefined> {
     const buf = Buffer.from(await resp.arrayBuffer())
     const name = `tts-${Date.now()}.mp3`
     writeFileSync(join(OUTBOX_DIR, name), buf)
-    return `/files/${name}`
+    return `/files/${name}?token=${encodeURIComponent(CHANNEL_TOKEN)}`
   } catch (e) {
     log(`TTS error: ${e}`)
     return undefined
@@ -165,7 +199,7 @@ const mcp = new Server(
       '',
       'Reply ONLY through the reply tool — your transcript output never reaches the iOS app.',
       'Keep replies concise (1-3 sentences) for voice responses unless asked for detail.',
-      `The iOS app connects via WebSocket at ws://localhost:${PORT}/ws.`,
+      `The iOS app connects via WebSocket on port ${PORT} at /ws.`,
     ].join('\n'),
   },
 )
@@ -284,7 +318,7 @@ function mime(ext: string) {
 
 Bun.serve({
   port: PORT,
-  hostname: '0.0.0.0',  // allow LAN connections from phone
+  hostname: BIND,
   async fetch(req, server) {
     const url = new URL(req.url)
 
@@ -308,6 +342,7 @@ Bun.serve({
 
     // ── Local IP endpoint ─────────────────────────────────────────────
     if (url.pathname === '/local-ip') {
+      if (!isLoopbackPeer(req, server) && !checkAuth(req)) return unauthorized()
       const nets = networkInterfaces()
       const ips: string[] = []
       for (const name of Object.keys(nets)) {
@@ -315,28 +350,35 @@ Bun.serve({
           if (net.family === 'IPv4' && !net.internal) ips.push(net.address)
         }
       }
-      return Response.json({ ips, preferred: ips[0] ?? 'unknown' })
+      const bindIps = BIND_IS_LOOPBACK ? ['127.0.0.1'] : (BIND === '0.0.0.0' || BIND === '::') ? ips : [BIND]
+      return Response.json({
+        ips: bindIps,
+        preferred: bindIps[0] ?? 'unknown',
+        bind: BIND,
+        lan_access: !BIND_IS_LOOPBACK,
+      })
     }
 
     // ── Token endpoint (localhost only — so user can grab it) ────────
     if (url.pathname === '/token') {
-      const reqHost = req.headers.get('host') ?? ''
-      const isLocal = reqHost.startsWith('localhost') || reqHost.startsWith('127.0.0.1')
-      if (!isLocal) {
+      // Real socket peer must be loopback. The Host header check on top of that
+      // blocks DNS rebinding (a web page in your browser re-pointing its own
+      // domain at 127.0.0.1 to read the token).
+      if (!isLoopbackPeer(req, server) || !isLoopbackHostHeader(req)) {
         return Response.json({ error: 'token only available from localhost' }, { status: 403 })
       }
-      return Response.json({ token: CHANNEL_TOKEN })
+      return Response.json({ token: CHANNEL_TOKEN }, { headers: { 'cache-control': 'no-store' } })
     }
 
     // ── Serve files (TTS audio, attachments) ────────────────────────────
     if (url.pathname.startsWith('/files/')) {
+      if (!checkAuth(req)) return unauthorized()
       const f = url.pathname.slice(7)
       if (f.includes('..') || f.includes('/')) return new Response('bad', { status: 400 })
       try {
         return new Response(readFileSync(join(OUTBOX_DIR, f)), {
           headers: {
             'content-type': mime(extname(f).toLowerCase()),
-            'access-control-allow-origin': '*',
           },
         })
       } catch {
@@ -344,10 +386,31 @@ Bun.serve({
       }
     }
 
-    // ── Auth-protected endpoints ────────────────────────────────────────
-    if (['/upload', '/message', '/files/'].some(p => url.pathname.startsWith(p)) && !checkAuth(req)) {
-      return unauthorized()
+    // ── CORS preflight (public, returns no data) ────────────────────────
+    if (req.method === 'OPTIONS') {
+      return new Response(null, {
+        headers: {
+          'access-control-allow-origin': '*',
+          'access-control-allow-methods': 'GET, POST, OPTIONS',
+          'access-control-allow-headers': 'content-type, authorization',
+        },
+      })
     }
+
+    // ── Root: status page (static HTML, no secrets) ─────────────────────
+    if (url.pathname === '/' && req.method === 'GET') {
+      try {
+        const html = readFileSync(join(import.meta.dir, 'status.html'), 'utf8')
+        return new Response(html, {
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        })
+      } catch {
+        return new Response('Status page not found', { status: 500 })
+      }
+    }
+
+    // ── Everything below requires the token (default deny) ──────────────
+    if (!checkAuth(req)) return unauthorized()
 
     // ── Image upload from iOS app ───────────────────────────────────────
     if (url.pathname === '/upload' && req.method === 'POST') {
@@ -402,7 +465,7 @@ Bun.serve({
         }
         // Support both phone numbers and email addresses (Apple ID)
         const recipient = body.phone.includes('@')
-          ? body.phone.trim()  // email — use as-is
+          ? body.phone.trim().replace(/[\\"\r\n]/g, '')  // email, strip chars that could break out of the AppleScript string
           : body.phone.replace(/[^0-9+]/g, '')  // phone — strip non-numeric
         const msg = body.message.replace(/\\/g, '\\\\').replace(/"/g, '\\"') // escape for AppleScript
         const script = `
@@ -426,29 +489,19 @@ Bun.serve({
       }
     }
 
-    // ── CORS preflight ──────────────────────────────────────────────────
-    if (req.method === 'OPTIONS') {
-      return new Response(null, {
-        headers: {
-          'access-control-allow-origin': '*',
-          'access-control-allow-methods': 'GET, POST, OPTIONS',
-          'access-control-allow-headers': 'content-type',
-        },
-      })
-    }
-
     // ── Save ElevenLabs key ─────────────────────────────────────────────
     if (url.pathname === '/config/tts' && req.method === 'POST') {
-      if (!checkAuth(req)) return unauthorized()
       try {
         const body = await req.json() as { key?: string }
         if (!body.key) return Response.json({ error: 'missing key' }, { status: 400 })
+        // The key is written into the .env file, so refuse anything that could add extra lines
+        if (!/^[\w.\-]+$/.test(body.key)) return Response.json({ error: 'invalid key format' }, { status: 400 })
         mkdirSync(STATE_DIR, { recursive: true })
         // Read existing .env, update or add ELEVENLABS_API_KEY
         let envContent = ''
         try { envContent = readFileSync(ENV_FILE, 'utf8') } catch {}
         if (envContent.includes('ELEVENLABS_API_KEY=')) {
-          envContent = envContent.replace(/ELEVENLABS_API_KEY=.*/, `ELEVENLABS_API_KEY=${body.key}`)
+          envContent = envContent.replace(/ELEVENLABS_API_KEY=.*/, () => `ELEVENLABS_API_KEY=${body.key}`)
         } else {
           envContent += `\nELEVENLABS_API_KEY=${body.key}`
         }
@@ -460,18 +513,6 @@ Bun.serve({
         return Response.json({ ok: true, applied: true })
       } catch (e) {
         return Response.json({ error: String(e) }, { status: 500 })
-      }
-    }
-
-    // ── Root: show status page ──────────────────────────────────────────
-    if (url.pathname === '/') {
-      try {
-        const html = readFileSync(join(import.meta.dir, 'status.html'), 'utf8')
-        return new Response(html, {
-          headers: { 'content-type': 'text/html; charset=utf-8' },
-        })
-      } catch {
-        return new Response('Status page not found', { status: 500 })
       }
     }
 
@@ -520,15 +561,22 @@ Bun.serve({
   },
 })
 
-log(`🚀 VisionClaude channel running on http://0.0.0.0:${PORT}`)
-log(`   WebSocket: ws://localhost:${PORT}/ws`)
-log(`   Health:    http://localhost:${PORT}/health`)
-log(`   Upload:    POST http://localhost:${PORT}/upload`)
+log(`🚀 VisionClaude channel running on http://${BIND}:${PORT}`)
+log(`   WebSocket: ws://${BIND}:${PORT}/ws`)
+log(`   Health:    http://${BIND}:${PORT}/health`)
 log(`   TTS:       ${ELEVENLABS_KEY ? '✅ ElevenLabs configured' : '❌ No ElevenLabs key'}`)
 log(``)
-log(`   🔐 Channel Token: ${CHANNEL_TOKEN}`)
-log(`   Dashboard:  http://localhost:${PORT}`)
-log(`   Enter token in iOS app → Settings → Channel Token`)
+log(`   🔐 Channel token: ${maskToken(CHANNEL_TOKEN)} (masked)`)
+log(`   Token file: ${TOKEN_FILE}`)
+log(`   Copy the token from that file, or from the dashboard on this machine.`)
+log(`   Dashboard:  http://localhost:${PORT} (token is shown to loopback peers only)`)
+if (BIND_IS_LOOPBACK) {
+  log(`   Access: this machine only. For phone access set VISIONCLAUDE_BIND (see README, Security).`)
+} else {
+  log(`   ⚠️  WARNING: bound to ${BIND}, reachable from the network.`)
+  log(`   ⚠️  Traffic is plain http/ws (not encrypted) and protected only by the token.`)
+  log(`   ⚠️  Use a trusted network, or better, Tailscale bound to your Tailscale IP.`)
+}
 
 // Auto-open dashboard in default browser
 Bun.spawn(['open', `http://localhost:${PORT}`], { stdout: 'ignore', stderr: 'ignore' })

@@ -144,11 +144,28 @@ Point your camera at something and say *"What am I looking at?"* — Claude desc
 - Activity log showing all inbound/outbound messages
 - Live client connection count
 
-### Security
-- **Shared secret token** — auto-generated, required for all connections
-- Token stored at `~/.claude/channels/visionclaude/.channel-token` (owner-only permissions)
-- Health endpoint is public; everything else requires auth
-- Override with `VISIONCLAUDE_TOKEN=your-custom-token` env var
+### Security / phone access
+
+- **Localhost only by default.** The channel server binds to `127.0.0.1`, so nothing on your network can reach it until you say so.
+- **Shared secret token.** It is auto-generated and required for every route and the websocket, except `/health` (which leaks nothing sensitive) and the static dashboard page. Comparison is constant-time.
+- The token lives at `~/.claude/channels/visionclaude/.channel-token` (owner-only permissions). The server never prints it, only a masked version like `ab12...`. Copy it from that file, or from the dashboard on the same machine.
+- The dashboard's `/token` endpoint only answers to connections that really come from loopback (checked by the real socket address, plus a Host header check to block DNS rebinding).
+- Don't put the server behind `tailscale serve`, `tailscale funnel`, ngrok, or any other local proxy. Those forward traffic from 127.0.0.1, which makes outside requests look local. Bind to your Tailscale IP instead.
+- Override the token with the `VISIONCLAUDE_TOKEN` env var if you want.
+
+**Phone access, pick one:**
+
+1. **Tailscale (recommended).** Install Tailscale on your Mac and phone, then bind to the Mac's Tailscale IP. Traffic stays inside your tailnet and only your devices can reach it.
+   ```bash
+   VISIONCLAUDE_BIND=100.x.y.z   # your Mac's Tailscale IP, from `tailscale ip -4`
+   ```
+2. **Trusted Wi-Fi.** Set `VISIONCLAUDE_BIND=0.0.0.0` (or your Mac's LAN IP) and use the token. This is plain http/ws, not encrypted, and the token is the only protection. Only do this on a network you trust, never on public Wi-Fi.
+
+Set `VISIONCLAUDE_BIND` in the environment that launches the server, or add a line `VISIONCLAUDE_BIND=...` to `~/.claude/channels/visionclaude/.env`. The server logs a warning whenever it is bound to a non-loopback address.
+
+**Do not set `ANTHROPIC_API_KEY` in your shell when using channel mode.** If it is set, Claude Code bills your API account. Leave it unset (`unset ANTHROPIC_API_KEY`) and Claude Code will use your Claude Max/Pro subscription login instead.
+
+**Repo note:** `.claude/settings.local.json` is no longer committed and is git-ignored. Copy `.claude/settings.local.json.example` to `.claude/settings.local.json` and edit it for your own machine.
 
 ### Auto-Approve Permissions
 
