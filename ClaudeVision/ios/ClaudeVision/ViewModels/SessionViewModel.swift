@@ -29,6 +29,7 @@ class SessionViewModel: ObservableObject {
             )
             speechManager.setVoice(config.elevenLabsVoiceId)
             speechManager.setPauseThreshold(config.speechPauseThreshold)
+            applyDisplaySettings()
             config.save()
         }
     }
@@ -58,6 +59,7 @@ class SessionViewModel: ObservableObject {
         self.bridge = ClaudeBridge(config: config)
         setupBindings()
         setupBridgeCallbacks()
+        applyDisplaySettings()
         setupCodeDetection()
         rayBanManager.startMonitoringRegistration()
         speechManager.configureElevenLabs(
@@ -89,6 +91,13 @@ class SessionViewModel: ObservableObject {
             .assign(to: &$connectionMode)
     }
 
+    private func applyDisplaySettings() {
+        rayBanManager.displayCard.configure(
+            enabled: config.showRepliesInLens,
+            neuralBandDismiss: config.neuralBandDismiss
+        )
+    }
+
     // MARK: - Bridge Callbacks
 
     private func setupBridgeCallbacks() {
@@ -99,6 +108,8 @@ class SessionViewModel: ObservableObject {
 
                 self.transcript.append(TranscriptMessage(role: .assistant, text: text))
                 self.isProcessing = false
+                // Short text card on Display glasses, alongside the audio. No-op otherwise.
+                self.rayBanManager.displayCard.showReply(text)
 
                 if let audioUrl, let url = URL(string: audioUrl) {
                     // Play TTS audio from channel server
@@ -378,6 +389,7 @@ class SessionViewModel: ObservableObject {
                     toolCalls: response.tool_calls
                 ))
                 state = .speaking
+                rayBanManager.displayCard.showReply(response.text)
                 speechManager.speak(response.text)
                 observeSpeechCompletion()
             } catch {

@@ -278,6 +278,14 @@ To check your glasses version: Meta AI app → Devices tab (the glasses icon) �
 - In 1.x, camera streaming runs over Wi-Fi. iOS will ask for Local Network access, and may ask to join a Wi-Fi network the glasses host. If you say no, the stream fails with a "glasses disconnected" error.
 - `Info.plist` has a `MWDAT` section. `MetaAppID` and `ClientToken` now read from the `META_APP_ID` and `CLIENT_TOKEN` build settings, which are blank by default (the upstream repo had the original author's own values hardcoded, those are gone). Blank is what you want for Developer Mode: Meta's docs say Developer Mode skips the app check when `MetaAppID` is empty, `0`, or an unexpanded placeholder. When you register your own app in the Wearables Developer Center, set `META_APP_ID` and `CLIENT_TOKEN` in Xcode build settings (or an untracked .xcconfig), not in the plist.
 
+### Display reply card (Meta Ray-Ban Display only)
+
+If you have Meta Ray-Ban Display glasses, VisionClaude can also show a short text version of Claude's reply in the lens (about the first 200 characters), next to the normal audio. It uses the DAT Display module (`MWDATDisplay`) on the same session the camera already uses. It goes away by itself after about 20 seconds.
+
+- Settings → **Lens Reply Card** → **Show replies in lens** is on by default. On Ray-Ban Meta and Oakley glasses (no display), or if the glasses decline the display, it quietly does nothing and audio works as before.
+- **Neural Band dismiss (beta)** lets a Neural Band "select" clear the card early. It is **off by default**. It uses the DAT Inputs module (`MWDATInputs`), which is **beta**. Meta does not let you publish apps that use beta features, and Inputs only works on the development and beta release channels. Keep it off for any release build, and remove the `MWDATInputs` product and the Inputs code in `DisplayCardManager.swift` if you ship.
+- The code lives in `ios/ClaudeVision/Services/DisplayCardManager.swift`.
+
 The DAT SDK is included via SPM from [meta/meta-wearables-dat-ios](https://github.com/meta/meta-wearables-dat-ios) (`from: "1.1.0"`).
 
 By using the Wearables Device Access Toolkit, you agree to the [Meta Wearables Developer Terms](https://wearables.developer.meta.com/terms) and [Acceptable Use Policy](https://wearables.developer.meta.com/acceptable-use-policy).

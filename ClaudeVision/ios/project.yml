@@ -21,6 +21,13 @@ targets:
         product: MWDATCore
       - package: meta-wearables-dat-ios
         product: MWDATCamera
+      - package: meta-wearables-dat-ios
+        product: MWDATDisplay
+      # BETA: only used for the optional Neural Band dismiss (DisplayCardManager).
+      # Meta won't let you publish apps that use beta features. Drop this line and the
+      # Inputs code in DisplayCardManager.swift before a release build.
+      - package: meta-wearables-dat-ios
+        product: MWDATInputs
     settings:
       base:
         INFOPLIST_FILE: ClaudeVision/Info.plist

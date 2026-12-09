@@ -36,6 +36,9 @@ struct SettingsView: View {
                 // -- Meta Ray-Ban Glasses --
                 rayBanSection
 
+                // -- Lens reply card (Ray-Ban Display only) --
+                lensCardSection
+
                 // -- Voice & Speech --
                 voiceSection
 
@@ -446,6 +449,29 @@ struct SettingsView: View {
             } else {
                 Text("Pair your Meta Ray-Ban smart glasses to use their camera as a live video source.")
             }
+        }
+    }
+
+    // MARK: - Lens Reply Card
+
+    private var lensCardSection: some View {
+        Section {
+            HStack(spacing: 14) {
+                settingIcon("text.bubble.fill", color: accentColor)
+                Toggle("Show replies in lens", isOn: $config.showRepliesInLens)
+            }
+
+            HStack(spacing: 14) {
+                settingIcon("flask.fill", color: .orange)
+                Toggle("Neural Band dismiss (beta)", isOn: $config.neuralBandDismiss)
+            }
+            .disabled(!config.showRepliesInLens)
+        } header: {
+            Label("Lens Reply Card", systemImage: "text.bubble")
+                .textCase(nil)
+                .font(.subheadline.weight(.semibold))
+        } footer: {
+            Text("Shows a short text version of Claude's reply on Meta Ray-Ban Display glasses, next to the audio. Does nothing on glasses without a display. Neural Band dismiss uses a beta SDK feature (Inputs). Meta won't let you publish apps that use beta features, so keep it off for any release build.")
         }
     }
 

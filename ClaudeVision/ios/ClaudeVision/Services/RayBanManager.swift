@@ -24,6 +24,10 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     @Published var registrationState: String = "unregistered"
     @Published var isRegistered: Bool = false
 
+    /// Optional reply card on Ray-Ban Display glasses. Shares our DeviceSession, does nothing
+    /// on glasses without a display.
+    let displayCard = DisplayCardManager()
+
     // DAT SDK 1.x: DeviceSession -> Camera -> Stream
     private var deviceSession: DeviceSession?
     private var camera: MWDATCamera.Camera?
@@ -207,6 +211,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         startTask?.cancel()
         startTask = nil
         // Stopping the camera detaches it; stopping the session is terminal.
+        displayCard.unbind()
         camera?.stop()
         deviceSession?.stop()
         resetState(preserveError: false)
@@ -216,6 +221,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     private func resetState(preserveError: Bool) {
         sessionStateToken = nil
         sessionErrorToken = nil
+        displayCard.unbind()
         stateToken = nil
         frameToken = nil
         errorToken = nil
@@ -269,6 +275,8 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         switch state {
         case .started:
             beginCamera(on: session)
+            // Same session, extra capability. No-op unless the device has a display.
+            displayCard.bind(session: session, deviceIdentifier: deviceSelector?.activeDevice)
         case .stopped:
             // Terminal. The SDK cascades the stop to the camera and stream.
             camera?.stop()
