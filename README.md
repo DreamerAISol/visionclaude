@@ -48,8 +48,8 @@ iPhone/Glasses  ──→  Channel Plugin  ──→  Claude Code (Opus)
 | macOS 13+ | You probably have this |
 | Node.js 18+ | `brew install node` |
 | Bun | `curl -fsSL https://bun.sh/install \| bash` |
-| Xcode 15+ | Mac App Store |
-| iPhone (iOS 17+) | Physical device, USB cable |
+| Xcode 26.4+ (the Meta glasses SDK needs it) | Mac App Store |
+| iPhone (iOS 17.2+) | Physical device, USB cable |
 | Claude Code CLI | `npm install -g @anthropic-ai/claude-code` |
 
 ### Step 1: Clone and Setup
@@ -144,11 +144,28 @@ Point your camera at something and say *"What am I looking at?"* — Claude desc
 - Activity log showing all inbound/outbound messages
 - Live client connection count
 
-### Security
-- **Shared secret token** — auto-generated, required for all connections
-- Token stored at `~/.claude/channels/visionclaude/.channel-token` (owner-only permissions)
-- Health endpoint is public; everything else requires auth
-- Override with `VISIONCLAUDE_TOKEN=your-custom-token` env var
+### Security / phone access
+
+- **Localhost only by default.** The channel server binds to `127.0.0.1`, so nothing on your network can reach it until you say so.
+- **Shared secret token.** It is auto-generated and required for every route and the websocket, except `/health` (which leaks nothing sensitive) and the static dashboard page. Comparison is constant-time.
+- The token lives at `~/.claude/channels/visionclaude/.channel-token` (owner-only permissions). The server never prints it, only a masked version like `ab12...`. Copy it from that file, or from the dashboard on the same machine.
+- The dashboard's `/token` endpoint only answers to connections that really come from loopback (checked by the real socket address, plus a Host header check to block DNS rebinding).
+- Don't put the server behind `tailscale serve`, `tailscale funnel`, ngrok, or any other local proxy. Those forward traffic from 127.0.0.1, which makes outside requests look local. Bind to your Tailscale IP instead.
+- Override the token with the `VISIONCLAUDE_TOKEN` env var if you want.
+
+**Phone access, pick one:**
+
+1. **Tailscale (recommended).** Install Tailscale on your Mac and phone, then bind to the Mac's Tailscale IP. Traffic stays inside your tailnet and only your devices can reach it.
+   ```bash
+   VISIONCLAUDE_BIND=100.x.y.z   # your Mac's Tailscale IP, from `tailscale ip -4`
+   ```
+2. **Trusted Wi-Fi.** Set `VISIONCLAUDE_BIND=0.0.0.0` (or your Mac's LAN IP) and use the token. This is plain http/ws, not encrypted, and the token is the only protection. Only do this on a network you trust, never on public Wi-Fi.
+
+Set `VISIONCLAUDE_BIND` in the environment that launches the server, or add a line `VISIONCLAUDE_BIND=...` to `~/.claude/channels/visionclaude/.env`. The server logs a warning whenever it is bound to a non-loopback address.
+
+**Do not set `ANTHROPIC_API_KEY` in your shell when using channel mode.** If it is set, Claude Code bills your API account. Leave it unset (`unset ANTHROPIC_API_KEY`) and Claude Code will use your Claude Max/Pro subscription login instead.
+
+**Repo note:** `.claude/settings.local.json` is no longer committed and is git-ignored. Copy `.claude/settings.local.json.example` to `.claude/settings.local.json` and edit it for your own machine.
 
 ### Auto-Approve Permissions
 
@@ -228,14 +245,48 @@ Restart the gateway after changes: `lsof -ti:18790 | xargs kill -9 && npm start`
 
 ## Meta Ray-Ban Glasses
 
-1. Install **Meta AI** app → pair glasses via Bluetooth
-2. **Developer Mode**: Meta AI → Settings → your glasses → Developer Mode → ON
-3. Restart glasses (hold button 15s to power off, press to power on)
-4. Register at [developers.meta.com](https://developers.meta.com): Create app → Wearables → iOS config (Team ID + Bundle ID `com.claudevision.app`) → create version → assign to release channel
-5. In VisionClaude: Settings → **Connect Glasses via Meta AI** → Approve
-6. Switch camera source to **Meta Ray-Ban**
+VisionClaude uses the Meta Wearables Device Access Toolkit (DAT SDK) **1.1.0**. It needs Xcode 26.4 or later and an iOS 17.2+ iPhone.
 
-The DAT SDK is included via SPM from [facebook/meta-wearables-dat-ios](https://github.com/facebook/meta-wearables-dat-ios).
+**1. Check your versions.** For SDK 1.1.0, Meta's [version dependencies](https://wearables.developer.meta.com/docs/develop/dat/version-dependencies/) page lists these minimums:
+
+| What | Minimum |
+|---|---|
+| Meta AI app (iOS) | V292 |
+| Ray-Ban Meta glasses | V130 |
+| Ray-Ban Meta Optics glasses | V130 |
+| Meta glasses | V130 |
+| Meta Ray-Ban Display glasses | V130 |
+| Oakley Meta HSTN / Vanguard glasses | V130 |
+
+To check your glasses version: Meta AI app → Devices tab (the glasses icon) → pick your glasses → gear icon (Device settings) → General → About → Version. If it's below the minimum, update the glasses software. The Meta AI app version is under Settings → App Info.
+
+**2. Pair your glasses** in the Meta AI app (Bluetooth), and make sure they show as connected.
+
+**3. Verify your developer account (new).** Starting December 9, 2026, your developer account in the Wearables Developer Center must be verified through **business verification (BV)** or **identity verification (IDV)**, and you need a designated test account, before you can use Developer Mode in the Meta AI app. See [Developer account verification](https://wearables.developer.meta.com/docs/develop/verification/) for details. In practice:
+
+- Open the Wearables Developer Center settings → **Members**, and click **Connect** in the **Meta account** column on your row. Your identity verification has to be approved before you can connect an account.
+- Enter the email of the personal Meta account you use on your glasses, click **Get link**, then open the link and accept it while logged into that Meta account. It shows as **Pending** until you accept, then **Connected**.
+- A business-verified team can also add shared test accounts under **Members** → **Team accounts**. Use an account made for testing, not someone's personal account.
+
+**4. Turn on Developer Mode.** In the Meta AI app: Settings → App Info → tap the **App version** number five times until the Developer Mode toggle shows up, switch it on, and tap **Enable** to confirm. It stays on between sessions. Your app then shows up under Meta AI settings → App connections → Developer mode apps. Only one third-party app can stay registered in Developer Mode at a time, so registering VisionClaude unregisters any other one.
+
+**5. Build and register.** Build the app in Xcode with your own signing team. In VisionClaude: Settings → **Connect Glasses via Meta AI** → approve in Meta AI. Then switch the camera source to **Meta Ray-Ban**. The first time you stream, Meta AI asks for camera permission (Allow once or Allow always).
+
+**Heads up:**
+
+- Your app hasn't been through Meta's review, so the confirmation screen on the glasses marks it as **unverified**. That's expected. (Meta documents this label in its Web Apps setup guide. The DAT docs don't spell it out, but VisionClaude is unreviewed too, so expect the same.)
+- In 1.x, camera streaming runs over Wi-Fi. iOS will ask for Local Network access, and may ask to join a Wi-Fi network the glasses host. If you say no, the stream fails with a "glasses disconnected" error.
+- `Info.plist` has a `MWDAT` section. `MetaAppID` and `ClientToken` now read from the `META_APP_ID` and `CLIENT_TOKEN` build settings, which are blank by default (the upstream repo had the original author's own values hardcoded, those are gone). Blank is what you want for Developer Mode: Meta's docs say Developer Mode skips the app check when `MetaAppID` is empty, `0`, or an unexpanded placeholder. When you register your own app in the Wearables Developer Center, set `META_APP_ID` and `CLIENT_TOKEN` in Xcode build settings (or an untracked .xcconfig), not in the plist.
+
+### Display reply card (Meta Ray-Ban Display only)
+
+If you have Meta Ray-Ban Display glasses, VisionClaude can also show a short text version of Claude's reply in the lens (about the first 200 characters), next to the normal audio. It uses the DAT Display module (`MWDATDisplay`) on the same session the camera already uses. It goes away by itself after about 20 seconds.
+
+- Settings → **Lens Reply Card** → **Show replies in lens** is on by default. On Ray-Ban Meta and Oakley glasses (no display), or if the glasses decline the display, it quietly does nothing and audio works as before.
+- **Neural Band dismiss (beta)** lets a Neural Band "select" clear the card early. It is **off by default**. It uses the DAT Inputs module (`MWDATInputs`), which is **beta**. Meta does not let you publish apps that use beta features, and Inputs only works on the development and beta release channels. Keep it off for any release build, and remove the `MWDATInputs` product and the Inputs code in `DisplayCardManager.swift` if you ship.
+- The code lives in `ios/ClaudeVision/Services/DisplayCardManager.swift`.
+
+The DAT SDK is included via SPM from [meta/meta-wearables-dat-ios](https://github.com/meta/meta-wearables-dat-ios) (`from: "1.1.0"`).
 
 By using the Wearables Device Access Toolkit, you agree to the [Meta Wearables Developer Terms](https://wearables.developer.meta.com/terms) and [Acceptable Use Policy](https://wearables.developer.meta.com/acceptable-use-policy).
 
